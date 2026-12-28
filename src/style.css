@@ -1781,3 +1781,25 @@ input {
     scroll-behavior: auto !important;
   }
 }
+.salary-mode-field {
+  margin-top: 0;
+  margin-bottom: 16px;
+}
+.tax-inputs {
+  margin-top: 14px;
+}
+.tax-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 11px 14px;
+  border-radius: 8px;
+  background: var(--sage);
+  color: var(--sage-text);
+  font-size: 12px;
+}
+.calc-mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}

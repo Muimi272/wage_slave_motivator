@@ -3,14 +3,17 @@ import {
   defaults,
   durationText,
   earnings,
+  effectivePaidDaysInMonth,
   paydayInfo,
   validateConfig,
   weekEarnings,
 } from './domain'
+import { countWorkdaysInMonth, isEffectiveWorkday } from './holidays'
+import { calculateChinaAfterTax } from './tax'
 import { newTimer, pauseTimer, remainingMs, restoreTimer, startTimer } from './timer'
 
 const date = (time: string) => new Date(`2026-11-04T${time}:00`)
-const config = { ...defaults, monthlySalary: 17400 }
+const config = { ...defaults, salaryCalcMode: 'manual' as const, monthlySalary: 17400 }
 
 describe('absolute-time wage calculation', () => {
   it('calculates daily and hourly wages from paid hours', () => {
@@ -50,6 +53,83 @@ describe('absolute-time wage calculation', () => {
   })
   it('starts each new workday from zero', () => {
     expect(earnings(config, new Date('2026-11-05T00:00:00')).amount).toBe(0)
+  })
+})
+
+describe('automatic monthly calendar calculation', () => {
+  it('automatically counts actual workdays per month without manual day entry', () => {
+    expect(countWorkdaysInMonth(2026, 11, [1, 2, 3, 4, 5], true)).toBe(23)
+    const decConfig = {
+      ...defaults,
+      monthlySalary: 23000,
+      salaryCalcMode: 'auto_workdays' as const,
+    }
+    const snap = earnings(decConfig, new Date('2026-12-28T18:00:00'))
+    expect(snap.paidDaysThisMonth).toBe(23)
+    expect(snap.daily).toBeCloseTo(1000)
+    expect(snap.amount).toBeCloseTo(1000)
+  })
+  it('respects China statutory holidays and make-up workdays when enabled', () => {
+    expect(isEffectiveWorkday(new Date('2026-10-01T10:00:00'), [1, 2, 3, 4, 5], true)).toBe(false)
+    expect(isEffectiveWorkday(new Date('2026-10-10T10:00:00'), [1, 2, 3, 4, 5], true)).toBe(true)
+    expect(isEffectiveWorkday(new Date('2026-10-10T10:00:00'), [1, 2, 3, 4, 5], false)).toBe(false)
+  })
+  it('supports calendar-day modes for 28/29/30/31-day months', () => {
+    const calWork = {
+      ...defaults,
+      monthlySalary: 31000,
+      salaryCalcMode: 'calendar_workhours' as const,
+    }
+    expect(effectivePaidDaysInMonth(calWork, new Date('2026-12-15T12:00:00'))).toBe(31)
+    expect(effectivePaidDaysInMonth(calWork, new Date('2027-02-15T12:00:00'))).toBe(28)
+    expect(effectivePaidDaysInMonth(calWork, new Date('2028-02-15T12:00:00'))).toBe(29)
+
+    const cal24 = { ...defaults, monthlySalary: 31000, salaryCalcMode: 'calendar_24h' as const }
+    const noon = earnings(cal24, new Date('2026-12-28T12:00:00'))
+    expect(noon.status).toBe('计薪中')
+    expect(noon.amount).toBeCloseTo(500, 1)
+  })
+})
+
+describe('after-tax and housing fund calculation', () => {
+  it('computes China progressive tax, net cash, and double housing fund accurately', () => {
+    const res = calculateChinaAfterTax({
+      grossMonthly: 20000,
+      socialSecurityRate: 10.5,
+      housingFundRate: 12,
+      specialDeduction: 1500,
+      includeHousingFund: true,
+    })
+    expect(res.socialPersonal).toBeCloseTo(2100)
+    expect(res.housingPersonal).toBeCloseTo(2400)
+    expect(res.housingTotal).toBeCloseTo(4800)
+    expect(res.monthlyTax).toBeCloseTo(690)
+    expect(res.netCash).toBeCloseTo(14810)
+    expect(res.effectiveMonthly).toBeCloseTo(19610)
+
+    const cashOnly = calculateChinaAfterTax({
+      grossMonthly: 20000,
+      socialSecurityRate: 10.5,
+      housingFundRate: 12,
+      specialDeduction: 1500,
+      includeHousingFund: false,
+    })
+    expect(cashOnly.effectiveMonthly).toBeCloseTo(14810)
+  })
+  it('uses after-tax + housing fund inside earnings when gross mode is enabled', () => {
+    const grossCfg = {
+      ...defaults,
+      monthlySalary: 20000,
+      salaryInputMode: 'gross' as const,
+      socialSecurityRate: 10.5,
+      housingFundRate: 12,
+      specialDeduction: 1500,
+      includeHousingFund: true,
+      salaryCalcMode: 'auto_workdays' as const,
+    }
+    const snap = earnings(grossCfg, new Date('2026-12-28T18:00:00'))
+    expect(snap.effectiveMonthly).toBeCloseTo(19610)
+    expect(snap.daily).toBeCloseTo(19610 / 23)
   })
 })
 
@@ -100,6 +180,10 @@ describe('settings validation', () => {
     { monthlySalary: 0 },
     { monthlySalary: NaN },
     { monthlySalary: Infinity },
+    { socialSecurityRate: -1 },
+    { housingFundRate: 25 },
+    { specialDeduction: -100 },
+    { salaryCalcMode: 'invalid' as never },
     { workDaysPerMonth: 0 },
     { workDaysPerMonth: 32 },
     { payday: 0 },

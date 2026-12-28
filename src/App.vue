@@ -35,6 +35,7 @@ import {
   defaults,
   durationText,
   earnings,
+  effectiveMonthlyIncome,
   paydayInfo,
   validateConfig,
   weekEarnings,
@@ -72,6 +73,7 @@ const isDark = computed(
   () => config.value.theme === 'dark' || (config.value.theme === 'system' && systemDark.value),
 )
 const wage = computed(() => earnings(config.value, now.value))
+const draftTaxPreview = computed(() => effectiveMonthlyIncome(draft))
 const payday = computed(() => paydayInfo(config.value, now.value))
 const week = computed(() => weekEarnings(config.value, now.value))
 const weekTotal = computed(() => week.value.reduce((sum, day) => sum + day.amount, 0))
@@ -112,6 +114,7 @@ const unlisteners: UnlistenFn[] = []
 let ticker: ReturnType<typeof setInterval> | undefined
 let toastTimeout: ReturnType<typeof setTimeout> | undefined
 let previousTick = Date.now()
+let lastTraySync = 0
 
 function notify(message: string) {
   toast.value = message
@@ -198,6 +201,16 @@ function tick() {
         void desktopNotification(event.title, event.body)
       }
     }
+  }
+  if (isTauri() && timestamp - lastTraySync >= 1000) {
+    lastTraySync = timestamp
+    const w = wage.value
+    const label = privacy.value ? '••••' : w.amount.toFixed(2)
+    const tooltip =
+      locale.value === 'zh-CN'
+        ? `${t('牛马鼓励器')} · ${t('今日收入')} ¥${label}`
+        : `${t('牛马鼓励器')} · CNY ${label}`
+    void invoke('update_tray_tooltip', { tooltip }).catch(() => {})
   }
   previousTick = timestamp
 }
@@ -596,7 +609,10 @@ onUnmounted(() => {
             </div>
             <div class="earnings-baseline">
               <span
-                >{{ t('当日目标') }} <strong>¥{{ money(wage.daily) }}</strong></span
+                >{{ t('当日目标') }} <strong>¥{{ money(wage.daily) }}</strong>
+                <span class="small-muted"
+                  >· {{ t('本月自动核算 {days} 天', { days: wage.paidDaysThisMonth }) }}</span
+                ></span
               ><span class="per-second">+ ¥{{ money(wage.hourly / 3600, 4) }} / {{ t('秒') }}</span>
             </div>
           </div>
@@ -876,9 +892,30 @@ onUnmounted(() => {
               <span class="section-index">01</span>
               <h2>{{ t('薪资设置') }}</h2>
             </div>
-            <div class="form-grid three-columns">
+            <fieldset class="workdays-field salary-mode-field">
+              <legend>{{ t('月薪模式') }}</legend>
+              <div class="segmented">
+                <button
+                  type="button"
+                  :aria-pressed="draft.salaryInputMode === 'net'"
+                  :class="{ chosen: draft.salaryInputMode === 'net' }"
+                  @click="draft.salaryInputMode = 'net'"
+                >
+                  {{ t('直接填税后到手') }}
+                </button>
+                <button
+                  type="button"
+                  :aria-pressed="draft.salaryInputMode === 'gross'"
+                  :class="{ chosen: draft.salaryInputMode === 'gross' }"
+                  @click="draft.salaryInputMode = 'gross'"
+                >
+                  {{ t('税前自动算税后与公积金') }}
+                </button>
+              </div>
+            </fieldset>
+            <div :class="['form-grid', draft.salaryCalcMode === 'manual' ? 'three-columns' : '']">
               <label
-                >{{ t('税后月薪')
+                >{{ draft.salaryInputMode === 'gross' ? t('税前月薪') : t('税后月薪')
                 }}<span class="input-with-unit"
                   ><span>¥</span
                   ><input
@@ -888,8 +925,10 @@ onUnmounted(() => {
                     max="100000000"
                     step="0.01"
                     required
-                    :aria-label="t('税后月薪')" /></span></label
-              ><label
+                    :aria-label="
+                      draft.salaryInputMode === 'gross' ? t('税前月薪') : t('税后月薪')
+                    " /></span></label
+              ><label v-if="draft.salaryCalcMode === 'manual'"
                 >{{ t('月计薪天数')
                 }}<span class="input-with-unit"
                   ><input
@@ -916,6 +955,107 @@ onUnmounted(() => {
                   /><span>{{ t('日') }}</span></span
                 ></label
               >
+            </div>
+            <template v-if="draft.salaryInputMode === 'gross'">
+              <div class="form-grid three-columns tax-inputs">
+                <label
+                  >{{ t('个人社保比例')
+                  }}<span class="input-with-unit"
+                    ><input
+                      v-model.number="draft.socialSecurityRate"
+                      type="number"
+                      min="0"
+                      max="30"
+                      step="0.1"
+                      :aria-label="t('个人社保比例')"
+                    /><span>%</span></span
+                  ></label
+                ><label
+                  >{{ t('公积金缴纳比例')
+                  }}<span class="input-with-unit"
+                    ><input
+                      v-model.number="draft.housingFundRate"
+                      type="number"
+                      min="0"
+                      max="24"
+                      step="0.5"
+                      :aria-label="t('公积金缴纳比例')"
+                    /><span>%</span></span
+                  ></label
+                ><label
+                  >{{ t('专项附加扣除')
+                  }}<span class="input-with-unit"
+                    ><span>¥</span
+                    ><input
+                      v-model.number="draft.specialDeduction"
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="100"
+                      :aria-label="t('专项附加扣除')" /></span
+                ></label>
+              </div>
+              <div class="setting-toggle-row">
+                <span>{{ t('计入双边公积金（个人+公司）') }}</span
+                ><button
+                  type="button"
+                  class="switch"
+                  role="switch"
+                  :aria-checked="draft.includeHousingFund"
+                  :aria-label="t('计入双边公积金（个人+公司）')"
+                  @click="draft.includeHousingFund = !draft.includeHousingFund"
+                >
+                  <span />
+                </button>
+              </div>
+              <div v-if="draftTaxPreview.breakdown" class="tax-preview">
+                <strong>{{
+                  t('税后到手 ¥{net} + 双边公积金 ¥{fund} = 实际计薪 ¥{total}', {
+                    net: money(draftTaxPreview.breakdown.netCash, 0),
+                    fund: money(draftTaxPreview.breakdown.housingTotal, 0),
+                    total: money(draftTaxPreview.effectiveMonthly, 0),
+                  })
+                }}</strong>
+                <span class="small-muted">{{
+                  t('预估个税 ¥{tax} · 个人社保 ¥{social}', {
+                    tax: money(draftTaxPreview.breakdown.monthlyTax, 0),
+                    social: money(draftTaxPreview.breakdown.socialPersonal, 0),
+                  })
+                }}</span>
+              </div>
+            </template>
+            <fieldset class="workdays-field">
+              <legend>{{ t('计薪方式') }}</legend>
+              <div class="segmented calc-mode-options">
+                <button
+                  v-for="option in [
+                    { value: 'auto_workdays', label: t('自动按当月工作日') },
+                    { value: 'calendar_workhours', label: t('自动按当月自然日') },
+                    { value: 'calendar_24h', label: t('全天候24小时平摊') },
+                    { value: 'manual', label: t('手动指定天数') },
+                  ]"
+                  :key="option.value"
+                  type="button"
+                  :aria-pressed="draft.salaryCalcMode === option.value"
+                  :class="{ chosen: draft.salaryCalcMode === option.value }"
+                  @click="draft.salaryCalcMode = option.value as Config['salaryCalcMode']"
+                >
+                  {{ option.label }}
+                </button>
+              </div>
+            </fieldset>
+            <div v-if="draft.salaryCalcMode === 'auto_workdays'" class="setting-toggle-row">
+              <span>{{ t('自动计入中国法定节假日与调休') }}</span
+              ><button
+                type="button"
+                class="switch"
+                role="switch"
+                :aria-checked="draft.chinaHolidays"
+                :aria-label="t('自动计入中国法定节假日与调休')"
+                @click="draft.chinaHolidays = !draft.chinaHolidays"
+              >
+                <span />
+              </button>
             </div>
           </section>
           <section class="settings-section">
