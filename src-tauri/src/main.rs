@@ -9,12 +9,55 @@ use tauri::{
     Emitter, Manager, PhysicalPosition, PhysicalSize, Size, WindowEvent,
 };
 
+fn default_salary_input_mode() -> String {
+    "net".into()
+}
+
+fn default_social_security_rate() -> f64 {
+    10.5
+}
+
+fn default_housing_fund_rate() -> f64 {
+    12.0
+}
+
+fn default_special_deduction() -> f64 {
+    1500.0
+}
+
+fn default_salary_calc_mode() -> String {
+    "auto_workdays".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_work_days_per_month() -> f64 {
+    21.75
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Config {
     #[serde(default = "language::default_language")]
     language: String,
     monthly_salary: f64,
+    #[serde(default = "default_salary_input_mode")]
+    salary_input_mode: String,
+    #[serde(default = "default_social_security_rate")]
+    social_security_rate: f64,
+    #[serde(default = "default_housing_fund_rate")]
+    housing_fund_rate: f64,
+    #[serde(default = "default_special_deduction")]
+    special_deduction: f64,
+    #[serde(default = "default_true")]
+    include_housing_fund: bool,
+    #[serde(default = "default_salary_calc_mode")]
+    salary_calc_mode: String,
+    #[serde(default = "default_true")]
+    china_holidays: bool,
+    #[serde(default = "default_work_days_per_month")]
     work_days_per_month: f64,
     payday: u8,
     work_start: String,
@@ -49,6 +92,20 @@ fn validate(config: &Config) -> Result<(), String> {
     if !config.monthly_salary.is_finite()
         || config.monthly_salary <= 0.0
         || config.monthly_salary > 100_000_000.0
+        || !["net", "gross"].contains(&config.salary_input_mode.as_str())
+        || !config.social_security_rate.is_finite()
+        || !(0.0..=30.0).contains(&config.social_security_rate)
+        || !config.housing_fund_rate.is_finite()
+        || !(0.0..=24.0).contains(&config.housing_fund_rate)
+        || !config.special_deduction.is_finite()
+        || !(0.0..=100_000.0).contains(&config.special_deduction)
+        || ![
+            "auto_workdays",
+            "calendar_workhours",
+            "calendar_24h",
+            "manual",
+        ]
+        .contains(&config.salary_calc_mode.as_str())
         || !config.work_days_per_month.is_finite()
         || !(1.0..=31.0).contains(&config.work_days_per_month)
         || !(1..=31).contains(&config.payday)
@@ -213,6 +270,15 @@ fn system_locale() -> String {
 }
 
 #[tauri::command]
+fn update_tray_tooltip(app: tauri::AppHandle, tooltip: String) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_tooltip(Some(tooltip.as_str()))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn set_language(app: tauri::AppHandle, locale: String) -> Result<(), String> {
     if !["en", "zh-CN"].contains(&locale.as_str()) {
         return Err("Unsupported language".into());
@@ -249,7 +315,8 @@ fn main() {
             save_config,
             set_compact,
             system_locale,
-            set_language
+            set_language,
+            update_tray_tooltip
         ])
         .setup(|app| {
             let config = load_config(app.handle().clone(), app.state())
@@ -322,11 +389,18 @@ mod tests {
         let mut c = config();
         c.workdays.clear();
         assert!(validate(&c).is_err());
+        let mut c = config();
+        c.salary_calc_mode = "invalid".into();
+        assert!(validate(&c).is_err());
     }
     #[test]
     fn migrates_legacy_settings_and_preserves_language_choice() {
         let mut c = config();
         assert_eq!(c.language, "system");
+        assert_eq!(c.salary_input_mode, "net");
+        assert_eq!(c.salary_calc_mode, "auto_workdays");
+        assert!(c.china_holidays);
+        assert!(c.include_housing_fund);
         for language in ["en", "zh-CN", "system"] {
             c.language = language.into();
             assert!(validate(&c).is_ok());
